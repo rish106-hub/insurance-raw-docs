@@ -10,7 +10,7 @@ usage: contact-purpose.py <links/insurer-contacts.csv>   (rewrites in place)
 import csv, re, sys
 
 GRIEV = re.compile(r'griev|^gro$|complaint|^head\.|^manager\.')
-CLAIMS = re.compile(r'^claims?(\.|$)|^claims\.(support|seniorcitizen|unit)$')
+CLAIMS = re.compile(r'^(health)?claims?(\.|$)|^claims\.(support|seniorcitizen|unit)$')
 OTHER = re.compile(r'nri|^riservice$|group|fund')
 SERVICE = re.compile(r'service|customer|^care$|support|wecare|^info$|^onlinequery$|helpdesk')
 ARTEFACT = {'atonlinequery'}  # "at onlinequery@..." glued by text extraction
