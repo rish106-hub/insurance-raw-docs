@@ -233,6 +233,7 @@ def category(uin, name, insurer, doc_type):
 
 
 REGISTRY = {}
+NO_SIBLING = set()   # staging rows: a blank UIN stays blank (no sibling-name inheritance)
 
 
 # Product-name junk: form placeholders, letters, registration lines, insurer-only names, generic doc words and
@@ -344,7 +345,16 @@ def main():
     rows = [json.loads(l) for l in open(os.path.join(REPO, 'manifest.jsonl')) if l.strip()]
     out = []
     url_names = []
+    old = {}
+    if '--incremental' in sys.argv:
+        # Keep the committed catalog rows as they are; tag only PDFs (sha256) that are not in it yet.
+        old = {r['sha256']: r for r in (json.loads(l) for l in open(os.path.join(REPO, 'catalog.jsonl')) if l.strip())}
+        print(f'incremental: keeping {len(old)} existing rows', file=sys.stderr)
     for i, m in enumerate(rows):
+        if m['sha256'] in old:
+            out.append(old[m['sha256']])
+            url_names.append(name_from_url(m.get('source_url', '')))
+            continue
         path = os.path.join(REPO, 'docs', m['path'])
         url = m.get('source_url', '')
         insurer = m.get('insurer_legal_name', '')
@@ -356,6 +366,12 @@ def main():
         name_src = 'link_page'
         if not name or GENERIC_NAMES.match(name) or LABEL_NAME.search(name) or len(name) > 100:
             name, name_src = '', ''
+        # Staging rows carry `uin_verified` (checked against the PDF text by the collector). A non-blank value wins
+        # over every guess; a blank one with `uin_hold` means no UIN at all; a blank one without it falls back to
+        # the PDF's own text but never to a sibling-name guess.
+        staged = 'uin_verified' in m
+        forced = (m.get('uin_verified') or '').strip().upper()
+        hold = bool(m.get('uin_hold'))
         text, title = pdf_text(path) if os.path.exists(path) else ('', '')
         rider_doc = bool(re.search(r'rider', url + ' ' + name, re.I))
         pdf_uin, ambiguous = pick_uin(text, rider_doc)
@@ -367,12 +383,20 @@ def main():
             if link_wins(cand, flat, pdf_uin):
                 uin, uin_src = cand, src
                 break
+        if staged:
+            uin, uin_src = '', ''
+            if forced:
+                uin, uin_src = forced, 'staging_verified:' + (m.get('uin_basis') or 'pdf_text')
+            elif hold:
+                pdf_uin, ambiguous = '', False
         if not uin and pdf_uin:
             uin, uin_src = pdf_uin, ('pdf_text_over_link' if (link_uin or url_uin) else 'pdf_text')
-        if not uin and not ambiguous and os.path.exists(path):
+        if not uin and not ambiguous and not (staged and hold) and os.path.exists(path):
             deep, _ = pdf_text(path, pages=60)
             uin, ambiguous = pick_uin(deep, rider_doc)
             uin_src = 'pdf_text_deep'
+        if staged and not forced and UIN_OLD.fullmatch(uin):
+            uin, uin_src = '', ''           # legacy IRDA references are not UINs; staging collectors left them blank
         # First usable name: link page, PDF text, PDF title. The URL name is held for the post-pass, after a sibling
         # document with the same UIN has had the chance to give a better one.
         title_ok = title and not GENERIC_NAMES.match(title) and len(title) < 100 and not re.search(r'microsoft|untitled|\.docx?$', title, re.I)
@@ -394,13 +418,15 @@ def main():
             'tag_status': 'complete' if not missing else 'missing:' + '|'.join(missing),
             'verification': 'extracted_unverified',
         })
+        if staged:
+            NO_SIBLING.add(m['sha256'])
         if i % 200 == 0:
             print(f'{i}/{len(rows)}', file=sys.stderr)
     # Inherit a UIN from a sibling document of the same insurer with the same product name.
     fill_names(out, url_names)
     by_ins = sibling_index(out)
     for r in out:
-        if r['uin'] or not r['product_name']:
+        if r['uin'] or not r['product_name'] or r['sha256'] in NO_SIBLING:
             continue
         n = norm(r['product_name'])
         if len(n) < 6:
